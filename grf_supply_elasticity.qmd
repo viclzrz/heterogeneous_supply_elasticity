@@ -1,0 +1,800 @@
+---
+title: "Random Forests Generalizados"
+format: beamer
+header-includes:
+  - |
+    \usepackage{fancyvrb}
+---
+
+## Random forest generalizado (GRF)
+
+Athey et al. (2019) proponen una generalización del método de ML *Random Forest* que modifica el algoritmo clásico para estimar una cantidad $\theta(x)$ identificable mediante una condición local de momentos (GMM local). Se asume un conjunto de datos $(X_i, O_i) \in \mathcal{X} \times \mathcal{O}$ y una ecuación de identificación:
+
+$$
+    \mathbb{E}[\psi_{\theta(x),\nu(x)}(O_i)] = 0~~~~~~~~~~~~~\forall~~x \in \mathcal{X},
+$$
+
+donde $\psi(\cdot)$ es una *scoring function* y $\nu(x)$ es un parámetro de nuisance opcional. Este framework permite identificar medias condicionales, cuantiles, efectos parciales promedio, efectos de tratamiento, entre otros. El interés principal de Athey et al. (2019) es la identificación de efectos de tratamiento heterogéneos mediante variables instrumentales.
+
+
+## Random forest generalizado
+
+El *random forest clásico* puede entenderse como el promedio de $B$ predicciones ruidosas de árboles individuales $(\hat{\mu}_b(x))$: $\hat{\mu}(x) = B^{-1} \sum_{b=1}^B \hat{\mu}_b(x)$. Los árboles tienen poco sesgo pero alta varianza, y el promedio estabiliza las predicciones.
+
+Este enfoque no es directamente aplicable al GRF: una solución ruidosa de una ecuación de momentos introduce sesgo que no se elimina promediando. La solución propuesta es un *forest* que opera como un *adaptive locally weighted estimator* en "dos pasos":
+
+(1) Se generan particiones del espacio $\mathcal{X}$ para construir vecindarios locales y asignar pesos a cada punto $x$.
+
+(2) Se resuelve una versión ponderada de la ecuación de momentos usando dichos pesos.
+
+## Random forest generalizado
+
+En el *random forest* original la estructura de árbol se construye mediante *binary recursive partitioning* (CART, Breiman et al., 1984). Este algoritmo genera de forma *greedy* una partición (alineada a los ejes) del espacio $\mathcal{X}$: en cada paso elige la variable $X_{k,i}, k=1,\ldots,K$, y el umbral $c$ que resuelven localmente:
+ 
+$$ 
+    \min_{k,c}\left[\sum_{X_i\in R_1(k,c)}(Y_i-\bar{Y}_{R_1})^2+\sum_{X_i\in R_2(k,c)}(Y_i-\bar{Y}_{R_2})^2\right]
+$$ 
+ 
+con $R_1(k,c)=\{X|X_k\leq c\}$, $R_2(k,c)=\{X|X_k>c\}$ y $\bar{Y}_{R_m}=N_m^{-1}\sum_{X_i\in R_m}Y_i$ la media de $Y$ en la región $R_m$. Este proceso se repite al interior de cada región $R_m$ hasta satisfacer algún criterio de parada, como un número mínimo de observaciones en $R_m$.
+
+
+## Random forest generalizado
+
+Athey et al. (2019) modifican el algoritmo CART para (i) estimar no solo medias condicionales (recordemos la cantidad $\theta(x)$) y (ii) enfocarse en la heterogeneidad del parámetro $\theta(x)$. Para esto usan un algoritmo que también es *greedy*, que genera particiones alineadas a los ejes en el espacio $\mathcal{X}$, eligiendo la variable $X_{k,i}, k=1,\ldots,K$ y el umbral $c$ pero maximizando el siguiente criterio:
+
+$$
+\Delta(R_1,R_2)=\frac{N_{R_1}N_{R_2}}{N_P^2}(\hat{\theta}_{R_1}-\hat{\theta}_{R_2})^2,
+$$
+
+donde $P$ es un *parent node*, es decir, una partición en donde se generará una nueva partición. De igual manera, el algoritmo se detiene hasta cumplir algún criterio. 
+
+**Nota:** En la práctica, el *forest* se construye minimizando una aproximación del criterio $\Delta$ y utilizando técnicas como descenso en gradiente. 
+
+## Random forest generalizado
+
+Finalmente, una vez que se construyen $B$ árboles se puede estimar el parámetro de interés $\theta$ en $x$ resolviendo:
+
+$$
+\sum_{i=1}^N\alpha_i(x)\psi_{\theta(x),\nu(x)}(O_i)=0,
+$$
+
+donde el peso $\alpha_i(x)$ que recibe la observación $i$ está determinado por la frecuencia con la que $i$ cae en la misma "hoja" que $x$, es decir:
+
+$$
+\alpha_{bi}(x)=\frac{\mathbb{1}({X_i\in L_b(x)})}{|L_b(x)|}, ~~~~~ \alpha_i(x)=\frac{1}{B}\sum_{b=1}^B\alpha_{bi}(x),
+$$
+
+con $L_b(x)$ denotando el conjunto de observaciones que caen en la misma hoja que $x$.
+
+## Instrumental Forest
+
+Un ejemplo particular del GRF es el *instrumental forest*. Dado un modelo: $Y_i =\mu(X_i)+τ(X_i)W_i+\varepsilon_i$, con $\tau(X_i)$ el efecto causal de $W_i$ en $Y_i$ y donde $\varepsilon_i$ está potencialmente correlacionado con $W_i$.
+
+Si se cuenta con un instrumento válido y exógeno $Z_i$, se puede utilizar el GRF dado que se puede identificar $\tau(x)$ a partir de las ecuaciones de momentos:
+
+$$
+\mathbb{E}[Z_i(Y_i-W_i\tau(x)-\mu(x))|X_i=x]=0
+$$
+$$
+\mathbb{E}[Y_i-W_i\tau(x)-\mu(x)|X_i=x]=0
+$$
+
+el cual permitirá estimar un *conditional local average treatment effect* (conditional LATE).
+
+Este algortimo está implementado en la función ```instrumental_forest()``` de la librería ```grf``` en ```R```.
+
+
+## Simulación
+
+Simulamos una base a nivel individuo (10K obs) con diferentes variables demográficas, industria en que trabaja, región, etc.
+
+```{r, echo=FALSE}
+library(grf)
+library(tidyverse)
+library(forcats)
+set.seed(2024)
+
+n <- 1e4
+# ----------------------------------------------------------------
+# 1. Demograficos
+# ----------------------------------------------------------------
+age <- round(runif(n, 20, 65))
+education <- sample(1:4, n, replace = T, prob = c(0.12, 0.38, 0.33, 0.17))
+                    # 1=none, 2=primary, 3=secondary, 4=tertiary
+female <- rbinom(n, 1, 0.50)
+ 
+# edo civil correlacionado con edad
+p_married <- plogis(-1.5 + 0.06 * age - 0.10 * female)
+married <- rbinom(n, 1, p_married)
+ 
+# hijos - condicional en edad, edo civil y educacion
+p_children <- plogis(-2.0 + 0.8 * married + 0.5 * (age >= 25 & age <= 45) - 0.2 * (education >= 3))
+has_children  <- rbinom(n, 1, p_children)
+n_children <- has_children * sample(0:4, n, replace = T, prob = c(0, 0.30, 0.35, 0.25, 0.10))
+age_yng_child <- ifelse(n_children == 0, 0, pmax(0, pmin(12, round(rnorm(n, 4, 3)))))
+infant <- as.integer(age_yng_child > 0 & age_yng_child <= 2)
+ 
+# geografia
+urban  <- rbinom(n, 1, 0.68)
+region <- sample(1:5, n, replace = T, prob = c(0.18, 0.22, 0.28, 0.20, 0.12))
+migrant <- rbinom(n, 1, plogis(-2.0 + 0.3 * urban - 0.2 * married))
+ 
+# indigena
+p_indigenous <- plogis(-2.5 - 0.5 * urban - 0.3 * (education >= 3))
+indigenous   <- rbinom(n, 1, p_indigenous)
+ 
+# sector industrial — correlacionado con demograficos
+# 1=Agriculture, 2=Manufacturing, 3=Construction/Utilities,
+# 4=Commerce, 5=Transport, 6=Finance/Services,
+# 7=Public/Education, 8=Health, 9=Domestic/Personal
+p_ind       <- matrix(0, n, 9)
+p_ind[, 1]  <- exp(-1.0 - 1.5 * urban + 0.4 * indigenous - 0.4 * (education >= 3))
+p_ind[, 2]  <- exp(-0.5 - 0.3 * female + 0.2 * (education == 3))
+p_ind[, 3]  <- exp(-0.8 + 0.3 * (1 - female) + 0.1 * urban)
+p_ind[, 4]  <- exp(-0.3 + 0.2 * urban + 0.1 * female)
+p_ind[, 5]  <- exp(-0.7 + 0.4 * (1 - female) + 0.2 * urban)
+p_ind[, 6]  <- exp(-1.2 + 0.6 * (education >= 3) + 0.3 * urban)
+p_ind[, 7]  <- exp(-0.8 + 0.5 * (education >= 3) + 0.2 * female)
+p_ind[, 8]  <- exp(-1.0 + 0.6 * female + 0.4 * (education >= 3))
+p_ind[, 9]  <- exp(-1.5 + 0.8 * female - 0.5 * (education >= 3) - 0.3 * urban)
+p_ind       <- p_ind / rowSums(p_ind)
+industry    <- apply(p_ind, 1, function(p) sample(1:9, 1, prob = p))
+ 
+ind_names <- c("Agricultura", "Manufactura", "Construccion",
+               "Comercio", "Transporte", "Finanzas",
+               "Sector publico/educacion", "Salud", "Trabajo domestico")
+ 
+# Informality — high in LA; correlated with sector and education
+p_informal  <- plogis(0.50
+                      - 0.80 * urban
+                      - 0.60 * (education >= 3)
+                      + 0.50 * (industry == 1)
+                      + 0.60 * (industry == 9)
+                      + 0.30 * (industry == 4)
+                      - 0.40 * (industry == 7))
+informality <- rbinom(n, 1, p_informal)
+```
+
+```{r, echo=FALSE}
+cat("Composición de la muestra:\n")
+cat(sprintf("  Mujeres:        %.1f%%\n", 100 * mean(female)))
+cat(sprintf("  Urbano:         %.1f%%\n", 100 * mean(urban)))
+cat(sprintf("  Casados:       %.1f%%\n", 100 * mean(married)))
+cat(sprintf("  Con hijos:  %.1f%%\n", 100 * mean(n_children > 0)))
+cat(sprintf("  Hijos 0-2 años:        %.1f%%\n", 100 * mean(infant)))
+cat(sprintf("  Indigena:    %.1f%%\n", 100 * mean(indigenous)))
+cat(sprintf("  Informal:      %.1f%%\n", 100 * mean(informality)))
+cat(sprintf("  Manufactura:   %.1f%%\n", 100 * mean(industry == 2)))
+```
+
+
+## Simulación - Elasticidad
+
+```{r}
+# ----------------------------------------------------------------
+# 2. BUILD COVARIATE MATRIX X FOR GRF
+# ----------------------------------------------------------------
+# Standardise continuous variables.
+# Industry and region as dummies — GRF handles numerics only.
+# All variables are PRE-DETERMINED or time-invariant to avoid
+# including endogenous regressors in X.
+ 
+edu_std    <- (education - mean(education)) / sd(education)
+age_std    <- (age - mean(age)) / sd(age)
+nchild_std <- (n_children - mean(n_children)) / sd(n_children)
+ychild_std <- (age_yng_child - mean(age_yng_child)) / sd(age_yng_child)
+age_u      <- (age - 40)^2 / 400   # U-shape centred at 40
+ 
+# Industry dummies (Agriculture = reference, dropped)
+ind_dummies <- model.matrix(~ factor(industry) - 1)[, -1]
+colnames(ind_dummies) <- paste0("ind_", ind_names[-1])
+ 
+# Region dummies (region 1 = reference, dropped)
+reg_dummies <- model.matrix(~ factor(region) - 1)[, -1]
+colnames(reg_dummies) <- paste0("region_", 2:5)
+ 
+X <- cbind(age_std, edu_std, female, married,
+           nchild_std, ychild_std, infant,
+           indigenous, urban, informality, migrant,
+           age_u, ind_dummies, reg_dummies)
+ 
+#cat(sprintf("Covariate matrix X: %d individuals x %d variables\n\n",
+#            nrow(X), ncol(X)))
+low_edu    <- as.integer(education <= 2)
+young_kids <- as.integer(age_yng_child > 0 &
+                           age_yng_child <= 5)
+```
+
+
+
+
+```{r, echo=TRUE, size="tiny"}
+# Construimos elasticidad inversa de la oferta de trabajo VERDADERA
+true_elasticity <- 
+  1.20 + # Base: ε ≈ 0.83
+  0.50 * female +  0.30 * n_children * female + 
+  0.05 * n_children * (1 - female) + 
+  0.35 * infant * female + 0.25 * indigenous + 
+  0.40 * informality +  0.60 * (industry == 1) + 
+  0.50 * (industry == 9) + 0.15 * (industry == 3) +
+ -0.20 * (industry == 6) -0.15 * (industry == 7) + 
+ -0.30 * urban -0.15 * edu_std + 0.20 * age_u + 
+  0.20 * female * informality +               
+  0.15 * female * young_kids + 
+  0.15 * indigenous * (industry == 1) + 0.12 * low_edu * (1 - urban) + 
+ -0.10 * (education == 4) * (industry == 6) + 
+  0.10 * (region == 4) + 0.08 * (region == 5) -0.05 * (region == 2) + 
+  rnorm(n, 0, 0.05) 
+```
+
+
+## Simulación - elasticidad
+
+```{r, echo=FALSE}
+true_elasticity <- pmax(0.50, true_elasticity)
+ 
+cat("Elasticidad inversa verdadera:\n")
+print(round(quantile(true_elasticity,
+                     c(0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95)), 3))
+cat(sprintf("Media: %.3f  |  SD: %.3f\n", mean(true_elasticity), sd(true_elasticity)))
+cat(sprintf("Rango elasticidad: [%.2f, %.2f]\n\n",
+            1 / max(true_elasticity), 1 / min(true_elasticity)))
+```
+
+
+## Simulación - instrumento y empleo
+
+```{r, echo=TRUE}
+# --- instrumento 
+Z <- rnorm(n, 0, 1)
+# --- choque comun en empleo y salarios 
+common_shock <- rnorm(n, 0, 0.40)
+# --- ecuacion de empleo 
+employ_latent <-
+  1.20 +
+  0.20 * edu_std +
+  0.15 * urban +
+ -0.08 * age_std +
+ -0.30 * female +
+ -0.25 * n_children * female +   
+ -0.35 * infant * female +       
+  0.10 * married * (1 - female) +
+ -0.10 * married * female +      
+  1.00 * Z + 0.30 * common_shock + rnorm(n, 0, 0.80)
+employed <- as.integer(employ_latent > 0)
+```
+
+
+## Simulación - salarios
+
+```{r, echo=TRUE}
+# --- salario base
+wage_base <-
+  6.50 +                          
+  0.35 * edu_std +
+  0.08 * age_std +
+ -0.18 * female +
+ -0.25 * informality +
+ -0.30 * (industry == 1) +    
+  0.20 * (industry == 6) +    
+  0.15 * (industry == 7) +    
+ -0.20 * (1 - urban) +
+ -0.15 * indigenous
+# --- salario
+log_wage <-
+  wage_base + true_elasticity * employed + 
+  0.30 * common_shock + rnorm(n, 0, 0.25)
+```
+
+## Simulación
+
+```{r}
+cat(sprintf("Tasa de empleo:  %.1f%%\n", 100 * mean(employed)))
+cat(sprintf("Empleo mujeres:       %.1f%%\n", 100 * mean(employed[female == 1])))
+cat(sprintf("Empleo hombres:         %.1f%%\n", 100 * mean(employed[female == 0])))
+cat(sprintf("Salario promedio (log):    %.3f\n\n", mean(log_wage)))
+```
+
+
+## Simulación
+
+Considerando que contamos con datos a nivel individuo sobre salario, estatus de empleo, covariables y un **instrumento**, podemos ajustar un *instrumental forest* para analizar la heterogeneidad de la elasticidad de la oferta de trabajo:
+
+```{r}
+cat(sprintf("  Y = log_wage | W = employed | Z = demand shock\n"))
+cat(sprintf("  n = %d  |  p = %d  |  num.trees = 5000\n\n",
+            n, ncol(X)))
+iv_forest <- 
+  instrumental_forest(
+  X         = X,
+  Y         = log_wage,    
+  W         = employed,    
+  Z         = Z,           
+  num.trees = 5e3
+  )
+ 
+preds   <- predict(iv_forest, estimate.variance = FALSE)
+elasticity_hat <- preds$predictions
+```
+
+
+## Simulación - comparación de resultados
+
+Comparamos los resultados con la elasticidad inversa verdadera que calculamos:
+
+```{r}
+cat(sprintf("Corr(true_elasticity, elasticity_hat):  %.3f\n", cor(true_elasticity, elasticity_hat)))
+cat(sprintf("Elasticidad (inversa) verdadera promedio:            %.3f\n", mean(true_elasticity)))
+cat(sprintf("Elasticidad (inversa) estimada promedio:       %.3f\n\n", mean(elasticity_hat)))
+```
+
+**Nota:** $(1/N)\sum_{i=1}^N\hat{\epsilon}_i$ no recupera el LATE (Chernozhukov et al. 2022)
+
+## Simulación - comparación de resultados
+
+```{r}
+true_eps <- density(true_elasticity, kernel = "gaussian")
+hat_eps <- density(elasticity_hat, kernel = "gaussian")
+
+elasticities <- tibble(x = c(true_eps$x, hat_eps$x),
+                       y = c(true_eps$y, hat_eps$y),
+                       type = c(rep("Verdadera", 512), rep("Estimada", 512)))
+
+elasticities %>% 
+  ggplot(aes(x = x, y = y,
+             color = type)) +
+  labs(x = "Elasticidad", y = "Densidad", color = "") +
+  geom_line() +
+  theme_minimal()
+```
+
+
+## Simulación - importancia de variables
+
+```{r}
+cat("=== Importancia de variables (top 10) ===\n")
+vi    <- variable_importance(iv_forest)
+vi_df <- data.frame(variable   = colnames(X),
+                    importance = round(vi, 5))
+vi_df <- vi_df[order(-vi_df$importance), ]
+print(head(vi_df, 10), row.names = FALSE)
+cat("\n")
+```
+
+## Simulación - heterogeneidad
+
+```{r}
+#| include: false
+x1 <- binsreg::binsreg(y = true_elasticity, x = age, by = female, line = F, polyreg = 2)
+x2 <- binsreg::binsreg(y = elasticity_hat, x = age, by = female, line = F, polyreg = 2)
+```
+
+:::::: {.columns}
+::: {.column width="50%"}
+```{r fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.dots$x,
+             y = x1$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.dots$x,
+             y = x1$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.poly$x,
+             y = x1$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.poly$x,
+             y = x1$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Edad del hijo menor",
+    y     = "Elasticidad verdadera",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 15, hjust = 0.5),
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::: {.column width="50%"}
+```{r, fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.dots$x,
+             y = x2$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.dots$x,
+             y = x2$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.poly$x,
+             y = x2$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.poly$x,
+             y = x2$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Edad del hijo menor",
+    y     = "Elasticidad estimada",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::::::
+
+## Simulación - heterogeneidad
+
+```{r}
+#| include: false
+x1 <- binsreg::binsreg(y = true_elasticity, x = n_children, by = female, line = F, polyreg = 2)
+x2 <- binsreg::binsreg(y = elasticity_hat, x = n_children, by = female, line = F, polyreg = 2)
+```
+
+:::::: {.columns}
+::: {.column width="50%"}
+```{r fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.dots$x,
+             y = x1$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.dots$x,
+             y = x1$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.poly$x,
+             y = x1$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.poly$x,
+             y = x1$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Numero de hijos",
+    y     = "Elasticidad verdadera",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 15, hjust = 0.5),
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::: {.column width="50%"}
+```{r, fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.dots$x,
+             y = x2$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.dots$x,
+             y = x2$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.poly$x,
+             y = x2$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.poly$x,
+             y = x2$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Nùmero de hijos",
+    y     = "Elasticidad estimada",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::::::
+
+## Simulación - heterogeneidad
+```{r}
+#| include: false
+x1 <- binsreg::binsreg(y = true_elasticity, x = age_yng_child, by = female, line = F, polyreg = 2)
+x2 <- binsreg::binsreg(y = elasticity_hat, x = age_yng_child, by = female, line = F, polyreg = 2)
+```
+
+:::::: {.columns}
+::: {.column width="50%"}
+```{r fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.dots$x,
+             y = x1$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.dots$x,
+             y = x1$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x1$data.plot$`Group 0`$data.poly$x,
+             y = x1$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x1$data.plot$`Group 1`$data.poly$x,
+             y = x1$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Edad del hijo menor",
+    y     = "Elasticidad verdadera",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 15, hjust = 0.5),
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::: {.column width="50%"}
+```{r, fig.height=12}
+ggplot() +
+  geom_point(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.dots$x,
+             y = x2$data.plot$`Group 0`$data.dots$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.dots$x,
+             y = x2$data.plot$`Group 1`$data.dots$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    size = 3, alpha = 0.8
+  ) +
+  geom_line(
+    data = bind_rows(
+      tibble(x = x2$data.plot$`Group 0`$data.poly$x,
+             y = x2$data.plot$`Group 0`$data.poly$fit,
+             g = "Hombres"),
+      tibble(x = x2$data.plot$`Group 1`$data.poly$x,
+             y = x2$data.plot$`Group 1`$data.poly$fit,
+             g = "Mujeres")
+    ),
+    aes(x = x, y = y, color = g),
+    linewidth = 1.2
+  ) +
+  scale_color_manual(
+    values = c("Hombres" = "#E69F00", "Mujeres" = "#56B4E9")
+  ) +
+  labs(
+    x     = "Edad del hijo menor",
+    y     = "Elasticidad estimada",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.title       = element_text(size = 13),
+    axis.text        = element_text(size = 11),
+    legend.position  = "top",
+    legend.text      = element_text(size = 13),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+```
+:::
+::::::
+
+## Simulación - heterogeneidad
+
+```{r}
+hm <- cbind(X, industry, education, 
+            true_elasticity, elasticity_hat)
+hm <- as.data.frame(hm)
+```
+
+:::::: {.columns}
+::: {.column width="50%"}
+```{r}
+hm %>% 
+  group_by(female, industry) %>% 
+  summarise(true_elasticity = mean(true_elasticity)) %>% 
+  mutate(gender   = ifelse(female == 1, "Mujeres", "Hombres"),
+         industry = factor(industry, levels = 1:9, labels = ind_names)) %>% 
+  pivot_longer(cols = true_elasticity,
+               names_to  = "tipo",
+               values_to = "elasticity") %>% 
+  ggplot(aes(x = factor(gender), y = industry, fill = elasticity)) +
+  geom_tile(color = NA, linewidth = 0.5) +
+  scale_fill_viridis_c(option = "magma", direction = -1, name = "Elasticidad\nverdadera",
+                       limits = c(1, 3)) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x      = element_text(size = 11, hjust = 0.5),
+    axis.text.y      = element_text(size = 11),
+    legend.position  = "right",
+    legend.text      = element_text(size = 11),
+    panel.grid       = element_blank())
+```
+:::
+::: {.column width="50%"}
+```{r}
+hm %>% 
+  group_by(female, industry) %>% 
+  summarise(elasticity_hat = mean(elasticity_hat)) %>% 
+  mutate(gender   = ifelse(female == 1, "Mujeres", "Hombres"),
+         industry = factor(industry, levels = 1:9, labels = ind_names)) %>% 
+  pivot_longer(cols = elasticity_hat,
+               names_to  = "tipo",
+               values_to = "elasticity") %>% 
+  ggplot(aes(x = factor(gender), y = industry, fill = elasticity)) +
+  geom_tile(color = NA, linewidth = 0.5) +
+  scale_fill_viridis_c(option = "magma", direction = -1, name = "Elasticidad\nestimada",
+                       limits = c(1, 3)) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x      = element_text(size = 11, hjust = 0.5),
+    axis.text.y      = element_text(size = 11),
+    legend.position  = "right",
+    legend.text      = element_text(size = 11),
+    panel.grid       = element_blank())
+```
+:::
+::::::
+
+
+## Simulación - heterogeneidad
+:::::: {.columns}
+::: {.column width="50%"}
+```{r}
+hm %>% 
+  mutate(education = factor(education, levels = 1:4,
+                            labels = c("Primaria", "Secundaria", "Media-superior",
+                                       "Universidad"))) %>% 
+  group_by(female, education) %>%
+  summarise(true_elasticity = mean(true_elasticity)) %>% 
+  mutate(gender   = ifelse(female == 1, "Mujeres", "Hombres")) %>% 
+  pivot_longer(cols = true_elasticity,
+               names_to  = "tipo",
+               values_to = "elasticity") %>% 
+  ggplot(aes(x = factor(gender), y = education, fill = elasticity)) +
+  geom_tile(color = NA, linewidth = 0.5) +
+  scale_fill_viridis_c(option = "magma", direction = -1, name = "Elasticidad\nverdadera",
+                       limits = c(1, 3)) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x      = element_text(size = 11, hjust = 0.5),
+    axis.text.y      = element_text(size = 11),
+    legend.position  = "right",
+    legend.text      = element_text(size = 11),
+    panel.grid       = element_blank())
+```
+:::
+::: {.column width="50%"}
+```{r}
+hm %>% 
+  mutate(education = factor(education, levels = 1:4,
+                            labels = c("Primaria", "Secundaria", "Media-superior",
+                                       "Universidad"))) %>% 
+  group_by(female, education) %>% 
+  summarise(elasticity_hat = mean(elasticity_hat)) %>% 
+  mutate(gender   = ifelse(female == 1, "Mujeres", "Hombres")) %>% 
+  pivot_longer(cols = elasticity_hat,
+               names_to  = "tipo",
+               values_to = "elasticity") %>% 
+  ggplot(aes(x = factor(gender), y = education, fill = elasticity)) +
+  geom_tile(color = NA, linewidth = 0.5) +
+  scale_fill_viridis_c(option = "magma", direction = -1, name = "Elasticidad\nestimada",
+                       limits = c(1, 3)) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x      = element_text(size = 11, hjust = 0.5),
+    axis.text.y      = element_text(size = 11),
+    legend.position  = "right",
+    legend.text      = element_text(size = 11),
+    panel.grid       = element_blank())
+```
+:::
+::::::
+
+
+
+
+
+
+
+
+
+
+
